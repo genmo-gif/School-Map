@@ -1,7 +1,7 @@
 'use strict';
 const fetch = require('node-fetch');
 
-const NEIS_KEY = process.env.NEIS_API_KEY || '39c4ee821e8e4134b89a7ea8d0115de5';
+const NEIS_KEY = process.env.NEIS_API_KEY;
 const NEIS_BASE = 'https://open.neis.go.kr/hub';
 
 async function searchSchools(eduCode, schoolName) {
@@ -27,7 +27,9 @@ async function searchSchools(eduCode, schoolName) {
   }));
 }
 
-test('searchSchools("B10", "오금중학교") 결과에 { code: "7130197", name: "오금중학교" } 포함', async () => {
+const itIfKey = NEIS_KEY ? test : test.skip; // NEIS_API_KEY 없으면 건너뜀
+
+itIfKey('searchSchools("B10", "오금중학교") 결과에 { code: "7130197", name: "오금중학교" } 포함', async () => {
   const results = await searchSchools('B10', '오금중학교');
   expect(results).toEqual(
     expect.arrayContaining([

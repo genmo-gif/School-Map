@@ -288,7 +288,17 @@
 (function () {
   'use strict';
 
-  const NEIS_KEY  = '39c4ee821e8e4134b89a7ea8d0115de5';
+  // 개인 PC 단독 실행용 파일. 인증키를 파일에 적어 두면 파일을 넘기는 순간 키까지 넘어간다.
+  // 쓰는 사람이 본인 키를 한 번 입력하면 그 브라우저에만 저장된다.
+  const NEIS_KEY = (function () {
+    var k = '';
+    try { k = localStorage.getItem('neisApiKey') || ''; } catch (_) {}
+    if (!k) {
+      k = (prompt('NEIS 오픈API 인증키를 입력하세요 (open.neis.go.kr에서 무료 발급)') || '').trim();
+      try { if (k) localStorage.setItem('neisApiKey', k); } catch (_) {}
+    }
+    return k;
+  })();
   const NEIS_BASE = 'https://open.neis.go.kr/hub';
 
   const AVG_CLASS_SIZE = { '초등학교': 21, '중학교': 26, '고등학교': 25, '특수학교': 6 };

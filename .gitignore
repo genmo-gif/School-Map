@@ -7,6 +7,7 @@
 # 환경변수 (API 키 포함)
 .env
 .env.*
+!.env.example
 node_modules
 
 # 기타

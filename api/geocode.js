@@ -1,20 +1,34 @@
 'use strict';
 
+const {
+  setCache, noStore, sameOriginOnly, rateLimit, fetchWithTimeout, nominatim,
+} = require('./_lib');
+
 const JUSO_KEY  = process.env.JUSO_CONFM_KEY;
 const KAKAO_KEY = process.env.KAKAO_REST_API_KEY;
 const NAVER_ID  = process.env.NAVER_CLIENT_ID;
 const NAVER_SEC = process.env.NAVER_CLIENT_SECRET;
 
 module.exports = async (req, res) => {
-  const { address, name } = req.query;
+  sameOriginOnly(res);
+  if (!rateLimit(req, res, { limit: 60 })) return;
+
+  const address = String(req.query.address || '').trim().slice(0, 100);
+  const name = String(req.query.name || '').trim().slice(0, 50);
   if (!address && !name) {
+    noStore(res);
     return res.status(400).json({ result: null, error: 'address 파라미터 필요' });
   }
 
-  res.setHeader('Access-Control-Allow-Origin', '*');
-
   const searchAddr = address || name;
   const searchName = name || address;
+
+  // 학교 주소는 거의 바뀌지 않는다 — 같은 학교를 다시 눌러도 CDN이 바로 답하므로
+  // 외부 지오코더(특히 Nominatim) 호출이 한 학교당 사실상 1회로 줄어든다.
+  const ok = (result, source) => {
+    setCache(res, 2592000);
+    return res.status(200).json({ result, source });
+  };
 
   if (KAKAO_KEY) {
     const kakaoHeaders = { Authorization: 'KakaoAK ' + KAKAO_KEY };
@@ -22,7 +36,7 @@ module.exports = async (req, res) => {
     // ── Step 1: NEIS 도로명주소로 대략 위치 확보 ──────────────────
     let addrLat = null, addrLon = null;
     try {
-      const addrRes = await fetch(
+      const addrRes = await fetchWithTimeout(
         'https://dapi.kakao.com/v2/local/search/address.json?' +
         new URLSearchParams({ query: searchAddr }),
         { headers: kakaoHeaders },
@@ -40,7 +54,7 @@ module.exports = async (req, res) => {
     // → 주소로 위치를 확정한 뒤 반경을 제한하므로 타 도시 오매칭 불가
     if (addrLat !== null) {
       try {
-        const kwRes = await fetch(
+        const kwRes = await fetchWithTimeout(
           'https://dapi.kakao.com/v2/local/search/keyword.json?' +
           new URLSearchParams({
             query: searchName,
@@ -56,23 +70,17 @@ module.exports = async (req, res) => {
         const kwDoc = (kwData.documents || [])[0];
         if (kwDoc) {
           // 주소 반경 500m 내 학교 POI → 건물 입구 좌표로 가장 정확
-          return res.status(200).json({
-            result: { lat: parseFloat(kwDoc.y), lon: parseFloat(kwDoc.x) },
-            source: 'kakao-keyword-near-addr',
-          });
+          return ok({ lat: parseFloat(kwDoc.y), lon: parseFloat(kwDoc.x) }, 'kakao-keyword-near-addr');
         }
       } catch (_) {}
 
       // POI 없으면 주소 좌표 그대로 사용
-      return res.status(200).json({
-        result: { lat: addrLat, lon: addrLon },
-        source: 'kakao-address',
-      });
+      return ok({ lat: addrLat, lon: addrLon }, 'kakao-address');
     }
 
     // ── Step 3: 주소 검색 실패 시 키워드만 단독 시도 (마지막 수단) ──
     try {
-      const kwRes = await fetch(
+      const kwRes = await fetchWithTimeout(
         'https://dapi.kakao.com/v2/local/search/keyword.json?' +
         new URLSearchParams({ query: searchName, size: '1', category_group_code: 'SC4' }),
         { headers: kakaoHeaders },
@@ -80,10 +88,7 @@ module.exports = async (req, res) => {
       const kwData = await kwRes.json();
       const kwDoc = (kwData.documents || [])[0];
       if (kwDoc) {
-        return res.status(200).json({
-          result: { lat: parseFloat(kwDoc.y), lon: parseFloat(kwDoc.x) },
-          source: 'kakao-keyword-only',
-        });
+        return ok({ lat: parseFloat(kwDoc.y), lon: parseFloat(kwDoc.x) }, 'kakao-keyword-only');
       }
     } catch (_) {}
   }
@@ -91,7 +96,7 @@ module.exports = async (req, res) => {
   // ── 4순위: 행정안전부 도로명주소 API ──────────────
   if (JUSO_KEY) {
     try {
-      const searchRes = await fetch(
+      const searchRes = await fetchWithTimeout(
         'https://business.juso.go.kr/addrlink/addrLinkApi.do?' +
         new URLSearchParams({
           confmKey: JUSO_KEY,
@@ -106,7 +111,7 @@ module.exports = async (req, res) => {
       if (juso && juso.length > 0) {
         const j = juso[0];
         try {
-          const coordRes = await fetch(
+          const coordRes = await fetchWithTimeout(
             'https://business.juso.go.kr/addrlink/addrCoordApi.do?' +
             new URLSearchParams({
               confmKey: JUSO_KEY,
@@ -121,10 +126,7 @@ module.exports = async (req, res) => {
           const coordData = await coordRes.json();
           const coord = coordData?.results?.juso;
           if (coord && coord.length > 0 && coord[0].entX && coord[0].entY) {
-            return res.status(200).json({
-              result: { lat: parseFloat(coord[0].entY), lon: parseFloat(coord[0].entX) },
-              source: 'juso',
-            });
+            return ok({ lat: parseFloat(coord[0].entY), lon: parseFloat(coord[0].entX) }, 'juso');
           }
         } catch (_) {}
       }
@@ -134,17 +136,14 @@ module.exports = async (req, res) => {
   // ── 5순위: 네이버 지오코딩 ────────────────────────
   if (NAVER_ID && NAVER_SEC) {
     try {
-      const r = await fetch(
+      const r = await fetchWithTimeout(
         'https://naveropenapi.apigw.ntruss.com/map-geocode/v2/geocode?query=' + encodeURIComponent(searchAddr),
         { headers: { 'X-NCP-APIGW-API-KEY-ID': NAVER_ID, 'X-NCP-APIGW-API-KEY': NAVER_SEC } },
       );
       const data = await r.json();
       const addr = data?.addresses?.[0];
       if (addr) {
-        return res.status(200).json({
-          result: { lat: parseFloat(addr.y), lon: parseFloat(addr.x) },
-          source: 'naver',
-        });
+        return ok({ lat: parseFloat(addr.y), lon: parseFloat(addr.x) }, 'naver');
       }
     } catch (_) {}
   }
@@ -170,17 +169,7 @@ module.exports = async (req, res) => {
     const cityKey = Object.keys(VIEWBOXES).find(k => searchAddr.startsWith(k)) || '';
     const viewboxParams = cityKey ? { viewbox: VIEWBOXES[cityKey], bounded: '1' } : {};
 
-    async function nominatimSearch(params) {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 5000);
-      try {
-        const r = await fetch(
-          'https://nominatim.openstreetmap.org/search?' + new URLSearchParams(params),
-          { headers: { 'User-Agent': 'DGESchoolApp/1.0', 'Accept-Language': 'ko' }, signal: ctrl.signal },
-        );
-        return await r.json();
-      } finally { clearTimeout(timer); }
-    }
+    const nominatimSearch = (params) => nominatim(params, { timeout: 5000 });
 
     // 1순위: 학교명 그대로 검색 (OSM에 "대구대산초등학교"처럼 시/도 접두어가
     // 포함된 채로 등록된 경우 대응 — 접두어를 떼면 오히려 매칭이 안 됨)
@@ -207,12 +196,10 @@ module.exports = async (req, res) => {
     }
 
     if (nomData.length > 0) {
-      return res.status(200).json({
-        result: { lat: parseFloat(nomData[0].lat), lon: parseFloat(nomData[0].lon) },
-        source: 'nominatim',
-      });
+      return ok({ lat: parseFloat(nomData[0].lat), lon: parseFloat(nomData[0].lon) }, 'nominatim');
     }
   } catch (_) {}
 
-  res.status(200).json({ result: null, error: 'API 키 미설정 또는 주소 조회 실패' });
+  noStore(res);
+  res.status(200).json({ result: null, error: '주소 좌표를 찾지 못했습니다.' });
 };

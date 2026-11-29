@@ -1,7 +1,8 @@
 'use strict';
 const fetch = require('node-fetch');
 
-const NEIS_KEY = process.env.NEIS_API_KEY || '39c4ee821e8e4134b89a7ea8d0115de5';
+// 인증키는 환경변수에서만 읽는다 (소스에 넣으면 공개 저장소에 노출된다).
+const NEIS_KEY = process.env.NEIS_API_KEY;
 const NEIS_BASE = 'https://open.neis.go.kr/hub';
 
 // Average students per class by school type (Korean national average)

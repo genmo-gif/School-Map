@@ -276,7 +276,16 @@
     #results::-webkit-scrollbar-thumb:hover, #info-panel::-webkit-scrollbar-thumb:hover {
       background: var(--accent);
     }
-  </style>
+    .data-credit {
+    padding: 10px 16px 14px;
+    border-top: 1px solid #e7e5e4;
+    font-size: 11px;
+    line-height: 1.5;
+    color: #a8a29e;
+    background: #fafaf9;
+  }
+  .data-credit a { color: #78716c; }
+</style>
 </head>
 <body>
 
@@ -348,6 +357,11 @@
     <div id="station-list"></div>
 
   </div>
+
+  <div class="data-credit">
+    학교 정보: <a href="https://open.neis.go.kr" target="_blank" rel="noopener">교육부 나이스 교육정보 개방 포털</a> ·
+    지도: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">&copy; OpenStreetMap contributors</a>
+  </div>
 </div>
 
 <!-- ── 지도 ── -->
@@ -361,7 +375,7 @@
   // ── 지도 초기화 ─────────────────────────────────
   const map = L.map('map').setView([36.5, 127.8], 7);
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
     maxZoom: 19,
   }).addTo(map);
 
@@ -447,6 +461,12 @@
     try {
       const res = await fetch('/api/schools?' + qs);
       const data = await res.json();
+      if (!res.ok || data.error) {
+        lastResults = [];
+        resultsEl.innerHTML = '<div class="placeholder">' +
+          esc(data.error || '검색에 실패했습니다') + '</div>';
+        return;
+      }
       lastResults = data.schools || [];
       renderResults(lastResults);
     } catch (e) {
@@ -613,21 +633,6 @@
     return '';
   }
 
-  async function nominatimFetch(q) {
-    try {
-      var ctrl = new AbortController();
-      var timer = setTimeout(function() { ctrl.abort(); }, 5000);
-      var r = await fetch(
-        'https://nominatim.openstreetmap.org/search?q=' + encodeURIComponent(q) +
-        '&format=json&limit=1&countrycodes=kr',
-        { headers: { 'Accept-Language': 'ko', 'User-Agent': 'DGESchoolApp/1.0' }, signal: ctrl.signal }
-      );
-      clearTimeout(timer);
-      var d = await r.json();
-      return d.length ? { lat: parseFloat(d[0].lat), lon: parseFloat(d[0].lon) } : null;
-    } catch (_) { return null; }
-  }
-
   // ── 거리 계산 (m) ───────────────────────────────
   function calcDist(lat1, lon1, lat2, lon2) {
     const R = 6371000;
@@ -653,57 +658,26 @@
   async function loadNearbySchools(lat, lon, schoolType, searchedName) {
     clearNearbySchoolMarkers();
 
-    const isKindergarten = (schoolType || '').includes('유치');
-    const amenity = isKindergarten ? 'kindergarten' : 'school';
-    const dlat = 0.027, dlon = 0.036;
-    // Nominatim viewbox: left,top,right,bottom = minLon,maxLat,maxLon,minLat
-    const viewbox = (lon - dlon) + ',' + (lat + dlat) + ',' + (lon + dlon) + ',' + (lat - dlat);
-    const url = 'https://nominatim.openstreetmap.org/search?' + new URLSearchParams({
-      amenity: amenity,
-      format: 'json',
-      limit: '50',
-      viewbox: viewbox,
-      bounded: '1',
-      countrycodes: 'kr',
-      'accept-language': 'ko',
-    });
-
+    // 인근 학교 조회는 서버(/api/nearbyschools)를 거친다.
+    // 브라우저에서 Nominatim을 직접 호출하면 이용정책(초당 1건·대량 사용 금지)에 어긋나고,
+    // 쓰는 사람이 늘수록 OSM 쪽에서 차단되기 쉽다. 서버 응답은 CDN이 캐시한다.
     var items = [];
     try {
-      let ctrl = new AbortController();
-      let timer = setTimeout(function() { ctrl.abort(); }, 8000);
-      var res = await fetch(url, {
-        headers: { 'User-Agent': 'DGESchoolApp/1.0', 'Accept-Language': 'ko' },
-        signal: ctrl.signal,
-      });
-      clearTimeout(timer);
-      if (res.ok) items = await res.json();
+      var res = await fetch('/api/nearbyschools?' + new URLSearchParams({
+        lat: lat,
+        lon: lon,
+        radius: '3000',
+        schoolType: schoolType || '',
+      }));
+      if (res.ok) {
+        var data = await res.json();
+        items = (data && data.schools) ? data.schools : [];
+      }
     } catch (_) {}
 
-    console.log('[nearby] Nominatim returned', items.length, 'schools');
-
     const searchedShort = searchedName ? shortenSchoolName(searchedName) : '';
-    const seenNames = new Set();
 
     items
-      .map(function(item) {
-        const sLat = parseFloat(item.lat);
-        const sLon = parseFloat(item.lon);
-        if (isNaN(sLat) || isNaN(sLon)) return null;
-        const name = (item.display_name || '').split(',')[0].trim();
-        if (!name) return null;
-        if (!matchesSchoolType(name, schoolType)) return null;
-        const dist = calcDist(lat, lon, sLat, sLon);
-        if (dist > 3000) return null;
-        return { name: name, lat: sLat, lon: sLon, distance: dist };
-      })
-      .filter(Boolean)
-      .sort(function(a, b) { return a.distance - b.distance; })
-      .filter(function(s) {
-        if (seenNames.has(s.name)) return false;
-        seenNames.add(s.name);
-        return true;
-      })
       .forEach(function(s) {
         const shortName = shortenSchoolName(s.name);
         if (searchedShort && shortName === searchedShort) return;
@@ -827,9 +801,12 @@
     } catch (_) {}
 
     var stations = (data && data.stations) ? data.stations : [];
+    var lookupFailed = !data || data.failed;
 
     if (!stations.length) {
-      setHtml('station-list', '<div class="no-station">1km 이내 역이 없습니다</div>');
+      setHtml('station-list', lookupFailed
+        ? '<div class="no-station">역 정보를 불러오지 못했습니다<br><small>잠시 후 다시 시도해 주세요</small></div>'
+        : '<div class="no-station">1km 이내 역이 없습니다</div>');
       return;
     }
 

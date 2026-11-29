@@ -1,6 +1,10 @@
 'use strict';
 
-const NEIS_KEY = process.env.NEIS_API_KEY || '39c4ee821e8e4134b89a7ea8d0115de5';
+const {
+  EDU_CODES, setCache, noStore, sameOriginOnly, rateLimit, fetchWithTimeout,
+} = require('./_lib');
+
+const NEIS_KEY = process.env.NEIS_API_KEY;
 const NEIS_BASE = 'https://open.neis.go.kr/hub';
 
 const AVG_CLASS_SIZE = {
@@ -11,9 +15,21 @@ const AVG_CLASS_SIZE = {
 };
 
 module.exports = async (req, res) => {
-  const { edu, code, schoolType } = req.query;
-  if (!edu || !code) {
-    return res.status(400).json({ error: 'edu, code 필요' });
+  sameOriginOnly(res);
+  if (!rateLimit(req, res, { limit: 60 })) return;
+
+  if (!NEIS_KEY) {
+    noStore(res);
+    return res.status(500).json({ error: '서버에 NEIS_API_KEY 환경변수가 설정되지 않았습니다.' });
+  }
+
+  const edu = String(req.query.edu || '').trim();
+  const code = String(req.query.code || '').trim();
+  const schoolType = String(req.query.schoolType || '').slice(0, 20);
+
+  if (!EDU_CODES.has(edu) || !/^\d{7}$/.test(code)) {
+    noStore(res);
+    return res.status(400).json({ error: 'edu, code 값이 올바르지 않습니다.' });
   }
 
   const thisYear = new Date().getFullYear().toString();
@@ -29,7 +45,7 @@ module.exports = async (req, res) => {
       SD_SCHUL_CODE: code,
       AY: ay,
     });
-    const r = await fetch(`${NEIS_BASE}/classInfo?${params}`);
+    const r = await fetchWithTimeout(`${NEIS_BASE}/classInfo?${params}`, { timeout: 8000 });
     const data = await r.json();
     if (data.RESULT) return null;
     return data.classInfo?.[1]?.row ?? null;
@@ -46,30 +62,39 @@ module.exports = async (req, res) => {
       rows = await fetchClassInfo(prevYear);
       if (rows && rows.length > 0) usedYear = prevYear;
     }
-  } catch (_) {}
-
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  } catch (_) {
+    noStore(res);
+    return res.status(502).json({ error: '학급 정보 조회에 실패했습니다.' });
+  }
 
   if (!rows || rows.length === 0) {
+    setCache(res, 3600);
     return res.status(200).json({ classes: null, students: null, year: null });
   }
 
   const totalClasses = rows.length;
 
   const typeKey = Object.keys(AVG_CLASS_SIZE).find((k) =>
-    (schoolType || '').includes(k.replace('학교', ''))
+    schoolType.includes(k.replace('학교', '')),
   );
   const avgSize = AVG_CLASS_SIZE[typeKey] ?? AVG_CLASS_SIZE['중학교'];
   const estimatedStudents = totalClasses * avgSize;
 
   const gradeMap = {};
-  for (const r of rows) {
-    gradeMap[r.GRADE] = (gradeMap[r.GRADE] || 0) + 1;
+  for (const row of rows) {
+    gradeMap[row.GRADE] = (gradeMap[row.GRADE] || 0) + 1;
   }
   const gradeBreakdown = Object.entries(gradeMap)
     .sort(([a], [b]) => Number(a) - Number(b))
     .map(([g, n]) => `${g}학년 ${n}반`)
     .join(', ');
 
-  res.status(200).json({ classes: totalClasses, gradeBreakdown, students: estimatedStudents, year: usedYear });
+  // 학급 편성은 학년도 단위로만 바뀐다.
+  setCache(res, 86400);
+  res.status(200).json({
+    classes: totalClasses,
+    gradeBreakdown,
+    students: estimatedStudents,
+    year: usedYear,
+  });
 };
