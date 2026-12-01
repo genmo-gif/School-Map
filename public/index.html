@@ -874,6 +874,22 @@
     if (schoolMarker) { map.removeLayer(schoolMarker); schoolMarker = null; }
     if (selectedCard) { selectedCard.classList.remove('selected'); selectedCard = null; }
   });
+  // ── 주소로 바로 열기 (예: ?edu=D10&school=관천초) ──
+  (async function openFromUrl() {
+    var p = new URLSearchParams(location.search);
+    var name = (p.get('school') || '').trim();
+    if (!name) return;
+    var edu = p.get('edu') || '';
+    if (edu) eduSel.value = edu;
+    schoolInput.value = name;
+    await doSearch();
+    if (!lastResults.length) return;
+    var pick = lastResults.find(function(s) { return shortenSchoolName(s.SCHUL_NM) === name; })
+            || (lastResults.length === 1 ? lastResults[0] : null);
+    if (!pick) return;
+    var card = resultsEl.querySelector('.school-card[data-idx="' + lastResults.indexOf(pick) + '"]');
+    if (card) card.click(); else selectSchool(pick);
+  })();
 })();
 </script>
 </body>
